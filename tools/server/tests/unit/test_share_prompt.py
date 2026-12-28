@@ -1,5 +1,6 @@
 import os
 import tempfile
+import threading
 import time
 import pytest
 from utils import *
@@ -210,6 +211,72 @@ def test_cache_reuse_after_copy():
     res_a = completion(prompts[0], id_slot=0)
     assert res_a["timings"]["cache_n"] == N_SAME + N_OWN - 1
     assert res_a["content"] == res[0]["content"]
+
+
+def test_share_wait_replaced_prefix():
+    # a waiting slot still holds its old prompt; a later request can wait for those tokens.
+    # if the first waiter copies a different prefix first, the later request must not hang.
+    global server
+    log_path = server.log_path
+    server = ServerPreset.tinylfm3omni()
+    server.log_path = log_path
+    server.debug = True
+    server.n_gpu_layer = 0
+    server.n_slots = 4
+    server.n_ctx = 8192
+    server.n_batch = 32
+    server.n_predict = 8
+    server.temperature = 0.0
+    server.kv_unified = True
+    server.swa_full = True
+    server.no_mmproj = True
+    server.start()
+
+    def text(tag, n):
+        return tag + " " + " ".join(f"{tag}{i % 97}" for i in range(n))
+
+    shared, branch_p, branch_c = text("shared", 700), text("p", 300), text("c", 700)
+
+    stream = server.make_stream_request("POST", "/completion", data={
+        "prompt": shared + branch_p, "id_slot": 1, "stream": True, "cache_prompt": True,
+        "n_predict": 64, "ignore_eos": True, "temperature": 0.0,
+    })
+    try:
+        next(stream)
+        completion(shared + branch_c, id_slot=0, n_predict=4, ignore_eos=True)
+
+        results = {}
+        errors = {}
+
+        def run(name, prompt, slot):
+            try:
+                res = server.make_request("POST", "/completion", data={
+                    "prompt": prompt,
+                    "id_slot": slot,
+                    "n_predict": 8,
+                    "ignore_eos": True,
+                    "cache_prompt": True,
+                    "temperature": 0.0,
+                }, timeout=20)
+                assert res.status_code == 200
+                results[name] = res.body
+            except Exception as e:
+                errors[name] = e
+
+        threads = [
+            threading.Thread(target=run, args=("first", shared + branch_p + text("x", 900), 0)),
+            threading.Thread(target=run, args=("second", shared + branch_c + text("y", 200), 2)),
+        ]
+        for t in threads:
+            t.start()
+            time.sleep(0.05)
+        for t in threads:
+            t.join(timeout=25)
+            assert not t.is_alive()
+        assert not errors, errors
+        assert "first" in results and "second" in results
+    finally:
+        stream.close()
 
 
 @pytest.mark.parametrize("kv_unified,ctx_shift,env,reason", [

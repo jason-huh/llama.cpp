@@ -2064,11 +2064,19 @@ private:
             slot.n_tokens_split = -1;
         }
 
+        // later tasks first: a waiting slot still holds its old tokens, and a later task may need them
+        std::vector<server_slot *> waiting;
         for (auto & slot : slots) {
-            if (slot.state != SLOT_STATE_WAIT_OTHER || slot.id_slot_donor == -1) {
-                continue;
+            if (slot.state == SLOT_STATE_WAIT_OTHER && slot.id_slot_donor != -1) {
+                waiting.push_back(&slot);
             }
+        }
+        std::sort(waiting.begin(), waiting.end(), [](const server_slot * a, const server_slot * b) {
+            return a->task->id > b->task->id;
+        });
 
+        for (server_slot * ptr : waiting) {
+            server_slot & slot  = *ptr;
             server_slot & donor = *get_slot_by_id(slot.id_slot_donor);
 
             const bool same_task = donor.is_processing() && donor.task->id == slot.id_task_donor;
@@ -2078,8 +2086,12 @@ private:
             const int32_t n_donor = same_task && are_lora_equal(donor.lora, slot.lora)
                 ? donor.prompt.get_shareable_prefix(slot.task->tokens, share_prompt_exact) : 0;
 
+            // wait only if the donor task still contains the tokens this slot needs
+            const bool will_come = is_pending &&
+                donor.task->tokens.get_common_prefix(slot.task->tokens) >= (size_t) slot.n_tokens_donor;
+
             const bool past_split = donor.state == SLOT_STATE_PROCESSING_PROMPT && donor.prompt.n_tokens() > slot.n_tokens_donor;
-            if (is_pending && n_donor < slot.n_tokens_donor && !past_split) {
+            if (will_come && n_donor < slot.n_tokens_donor && !past_split) {
                 // the nearest split first, the donor goes on to the next one after the copy
                 if (share_prompt_exact && (donor.n_tokens_split == -1 || donor.n_tokens_split > slot.n_tokens_donor)) {
                     donor.n_tokens_split = slot.n_tokens_donor;
