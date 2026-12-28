@@ -137,10 +137,13 @@ class LlamaModel(TextModel):
             self._set_vocab_sentencepiece()
         except FileNotFoundError:
             try:
-                self._set_vocab_llama_hf()
-            except (FileNotFoundError, TypeError):
-                # Llama 3
-                self._set_vocab_gpt2()
+                self._set_vocab_unigram_hf()
+            except FileNotFoundError:
+                try:
+                    self._set_vocab_llama_hf()
+                except (FileNotFoundError, TypeError):
+                    # Llama 3
+                    self._set_vocab_gpt2()
 
         # Apply to CodeLlama only (and ignore for Llama 3 with a vocab size of 128256)
         if self.hparams.get("vocab_size", 32000) == 32016:

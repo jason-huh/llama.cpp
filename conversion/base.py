@@ -2861,6 +2861,103 @@ class TextModel(ModelBase):
 
         return tokens, scores, toktypes
 
+    def _set_vocab_unigram_hf(self):
+        tokenizer_path = self.dir_model / 'tokenizer.json'
+        if not tokenizer_path.is_file():
+            raise FileNotFoundError(f"File not found: {tokenizer_path}")
+
+        with open(tokenizer_path, "r", encoding="utf-8") as f:
+            tokenizer_json = json.load(f)
+
+        model = tokenizer_json.get("model") or {}
+        if model.get("type") != "Unigram":
+            raise FileNotFoundError("Cannot find Unigram tokenizer")
+
+        vocab = model.get("vocab")
+        if not isinstance(vocab, list) or not vocab:
+            raise ValueError("Unigram tokenizer.json is missing a vocab list")
+
+        vocab_size = self.find_hparam(["vocab_size"], optional=True) or len(vocab)
+        tokens: list[bytes] = [f"[PAD{i}]".encode("utf-8") for i in range(vocab_size)]
+        scores: list[float] = [-10000.0] * vocab_size
+        toktypes: list[int] = [SentencePieceTokenTypes.UNUSED] * vocab_size
+
+        for token_id, entry in enumerate(vocab):
+            if token_id >= vocab_size:
+                logger.warning(f'ignore tokens from {token_id}: id is out of range, max={vocab_size - 1}')
+                break
+            if not isinstance(entry, list) or len(entry) != 2:
+                raise ValueError(f"Unigram vocab entry {token_id} is malformed")
+            piece, score = entry
+            if not isinstance(piece, str):
+                raise ValueError(f"Unigram vocab entry {token_id} has a non-string piece")
+            tokens[token_id] = piece.encode("utf-8")
+            scores[token_id] = float(score)
+            toktypes[token_id] = SentencePieceTokenTypes.NORMAL
+            if len(piece) == 6 and piece.startswith("<0x") and piece.endswith(">"):
+                try:
+                    int(piece[3:5], 16)
+                    toktypes[token_id] = SentencePieceTokenTypes.BYTE
+                except ValueError:
+                    pass
+
+        added_tokens = tokenizer_json.get("added_tokens") or []
+        if not isinstance(added_tokens, list):
+            added_tokens = []
+        for added in added_tokens:
+            if not isinstance(added, dict):
+                continue
+            token_id = added.get("id")
+            content = added.get("content")
+            if not isinstance(token_id, int) or not isinstance(content, str):
+                continue
+            if token_id >= vocab_size:
+                logger.warning(f'ignore token {token_id}: id is out of range, max={vocab_size - 1}')
+                continue
+            tokens[token_id] = content.encode("utf-8")
+            scores[token_id] = -1000.0
+            if added.get("special") or self.does_token_look_special(content):
+                toktypes[token_id] = SentencePieceTokenTypes.CONTROL
+            else:
+                toktypes[token_id] = SentencePieceTokenTypes.USER_DEFINED
+
+        tokenizer_config_file = self.dir_model / 'tokenizer_config.json'
+        if tokenizer_config_file.is_file():
+            with open(tokenizer_config_file, "r", encoding="utf-8") as f:
+                tokenizer_config_json = json.load(f)
+                added_tokens_decoder = tokenizer_config_json.get("added_tokens_decoder", {})
+                for token_id, token_data in added_tokens_decoder.items():
+                    token_id = int(token_id)
+                    token: str = token_data["content"]
+                    if token_id >= vocab_size:
+                        logger.warning(f'ignore token {token_id}: id is out of range, max={vocab_size - 1}')
+                        continue
+                    if token_data.get("special") or self.does_token_look_special(token):
+                        toktypes[token_id] = SentencePieceTokenTypes.CONTROL
+                    else:
+                        toktypes[token_id] = SentencePieceTokenTypes.USER_DEFINED
+                    scores[token_id] = -1000.0
+                    tokens[token_id] = token.encode("utf-8")
+
+        add_space_prefix = False
+        normalizer = tokenizer_json.get("normalizer") or {}
+        normalizers = normalizer.get("normalizers") if normalizer.get("type") == "Sequence" else [normalizer]
+        for item in normalizers or []:
+            if item.get("type") == "Replace" and item.get("content") == "\u2581":
+                add_space_prefix = True
+                break
+
+        self.gguf_writer.add_tokenizer_model("t5")
+        self.gguf_writer.add_tokenizer_pre("default")
+        self.gguf_writer.add_token_list(tokens)
+        self.gguf_writer.add_token_scores(scores)
+        self.gguf_writer.add_token_types(toktypes)
+        self.gguf_writer.add_add_space_prefix(add_space_prefix)
+        self.gguf_writer.add_remove_extra_whitespaces(False)
+
+        special_vocab = gguf.SpecialVocab(self.dir_model, n_vocab=len(tokens))
+        special_vocab.add_to_gguf(self.gguf_writer)
+
     def _set_vocab_llama_hf(self):
         vocab = gguf.LlamaHfVocab(self.dir_model)
         tokens = []
