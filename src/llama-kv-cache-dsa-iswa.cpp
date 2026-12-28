@@ -75,6 +75,10 @@ llama_kv_cache_dsa_iswa::llama_kv_cache_dsa_iswa(
             model, no_alloc, hparams, type_k, type_v,
             v_trans, offload, unified, size_swa, n_seq_max,
             hparams.n_swa, hparams.swa_type, nullptr, filter_swa, reuse, nullptr);
+
+    if (swa_full) {
+        kv_swa->set_swa_keep_all(true);
+    }
 }
 
 void llama_kv_cache_dsa_iswa::clear(bool data) {

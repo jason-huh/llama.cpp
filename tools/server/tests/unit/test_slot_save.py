@@ -928,3 +928,59 @@ def test_prompt_cache_swa_window(swa_window_server):
 
     assert cached["cache_n"]  == direct["cache_n"]
     assert cached["prompt_n"] == direct["prompt_n"]
+
+
+# with --swa-full the RAM prompt cache must keep cells outside the last window, otherwise rollback changes the output
+def test_prompt_cache_swa_full_output(swa_window_server):
+    server = swa_window_server
+    server.swa_full = True
+    server.n_slots = 1
+    server.start()
+
+    prompt = SWA_PROMPT
+    # generate past the start of the prompt window, but keep the saved pos_min below the prompt length so the cache is reused
+    res = server.make_request("POST", "/completion", data={
+        "prompt": prompt,
+        "n_predict": 48,
+        "ignore_eos": True,
+        "cache_prompt": True,
+        "temperature": 0.0,
+    })
+    assert res.status_code == 200
+    assert res.body["timings"]["predicted_n"] == 48
+
+    res = server.make_request("POST", "/completion", data={
+        "prompt": "Once upon a time " * 60,
+        "n_predict": 8,
+        "cache_prompt": True,
+        "temperature": 0.0,
+    })
+    assert res.status_code == 200
+
+    warm = server.make_request("POST", "/completion", data={
+        "prompt": prompt,
+        "n_predict": 16,
+        "ignore_eos": True,
+        "cache_prompt": True,
+        "temperature": 0.0,
+    })
+    assert warm.status_code == 200
+    assert warm.body["timings"]["cache_n"] > 0
+
+    res = server.make_request("POST", "/completion", data={
+        "prompt": "Once upon a time in a different place " * 40,
+        "n_predict": 8,
+        "cache_prompt": True,
+        "temperature": 0.0,
+    })
+    assert res.status_code == 200
+
+    cold = server.make_request("POST", "/completion", data={
+        "prompt": prompt,
+        "n_predict": 16,
+        "ignore_eos": True,
+        "cache_prompt": False,
+        "temperature": 0.0,
+    })
+    assert cold.status_code == 200
+    assert warm.body["content"] == cold.body["content"]
