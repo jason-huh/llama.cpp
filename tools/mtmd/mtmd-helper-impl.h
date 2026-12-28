@@ -10,6 +10,9 @@
 // mono pcm at rate resampled to target as torchaudio.functional.resample does, see mtmd_helper_init_opt::audio_resample_sinc
 std::vector<float> mtmd_helper_resample_sinc(const std::vector<float> & pcm, int32_t rate, int32_t target);
 
+// decode an audio buffer to mono F32 PCM at sample_rate; audio_max_seconds <= 0 uses the default limit
+bool mtmd_helper_decode_audio(const unsigned char * buf, size_t len, int32_t sample_rate, bool resample_sinc, int32_t audio_max_seconds, std::vector<float> & pcm);
+
 // pocket-tts / phonon: cut the text tokens into chunks of at most max_chunk_tokens, at sentence ends first
 // see split_into_best_sentences() in the reference
 std::vector<std::vector<llama_token>> mtmd_helper_pockettts_split_chunks(const llama_vocab * vocab, const std::vector<llama_token> & ids,

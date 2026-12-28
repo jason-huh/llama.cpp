@@ -962,6 +962,61 @@ MAKE_TEST(test_helper_image_malformed) {
     mtmd_bitmap_free(result.bitmap);
 }
 
+static void append_u32_le(std::vector<unsigned char> & buf, uint32_t v) {
+    buf.push_back((unsigned char) (v));
+    buf.push_back((unsigned char) (v >> 8));
+    buf.push_back((unsigned char) (v >> 16));
+    buf.push_back((unsigned char) (v >> 24));
+}
+
+static void append_u16_le(std::vector<unsigned char> & buf, uint16_t v) {
+    buf.push_back((unsigned char) (v));
+    buf.push_back((unsigned char) (v >> 8));
+}
+
+// mono 8-bit PCM WAV
+static std::vector<unsigned char> make_wav_u8_mono(int sample_rate, int n_samples) {
+    std::vector<unsigned char> wav;
+    wav.insert(wav.end(), { 'R', 'I', 'F', 'F' });
+    append_u32_le(wav, (uint32_t) (36 + n_samples));
+    wav.insert(wav.end(), { 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ' });
+    append_u32_le(wav, 16);
+    append_u16_le(wav, 1);
+    append_u16_le(wav, 1);
+    append_u32_le(wav, (uint32_t) sample_rate);
+    append_u32_le(wav, (uint32_t) sample_rate);
+    append_u16_le(wav, 1);
+    append_u16_le(wav, 8);
+    wav.insert(wav.end(), { 'd', 'a', 't', 'a' });
+    append_u32_le(wav, (uint32_t) n_samples);
+    wav.resize(wav.size() + (size_t) n_samples, 128);
+    return wav;
+}
+
+MAKE_TEST(test_helper_audio_decode_limit) {
+    const int src_rate = 1000;
+    const int dst_rate = 16000;
+    const std::vector<unsigned char> wav = make_wav_u8_mono(src_rate, src_rate * 2);
+
+    std::vector<float> pcm;
+    t.assert_true("2 s wav decode", mtmd_helper_decode_audio(wav.data(), wav.size(), dst_rate, false, 0, pcm));
+    t.assert_equal("2 s wav samples", (size_t) dst_rate * 2, pcm.size());
+
+    pcm.clear();
+    t.assert_true("sinc 2 s wav decode", mtmd_helper_decode_audio(wav.data(), wav.size(), dst_rate, true, 3600, pcm));
+    t.assert_true("sinc 2 s wav samples", pcm.size() >= (size_t) dst_rate);
+
+    t.assert_true("wav above duration limit rejected", !mtmd_helper_decode_audio(wav.data(), wav.size(), dst_rate, false, 1, pcm));
+    t.assert_true("sinc wav above duration limit rejected", !mtmd_helper_decode_audio(wav.data(), wav.size(), dst_rate, true, 1, pcm));
+
+    const mtmd_helper_init_opt opt = mtmd_helper_init_opt_default();
+    t.assert_equal("default audio_max_seconds", 3600, opt.audio_max_seconds);
+
+    mtmd_helper_media_meta meta = {};
+    t.assert_equal("wav metadata status", 0, mtmd_helper_get_media_meta(wav.data(), wav.size(), opt, &meta));
+    t.assert_equal("wav metadata type", (int) MTMD_HELPER_MEDIA_TYPE_AUDIO, (int) meta.type);
+}
+
 //
 // mtmd_audio
 //

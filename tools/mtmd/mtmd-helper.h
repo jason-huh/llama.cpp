@@ -70,6 +70,8 @@ struct mtmd_helper_init_opt {
     struct mtmd_helper_video_init_params video_params;
     // audio: decode at the source rate, then resample with a windowed sinc as torchaudio.functional.resample (default: false, miniaudio linear)
     bool audio_resample_sinc;
+    // reject audio longer than this many seconds; 0 uses the default of 3600
+    int32_t audio_max_seconds;
 };
 typedef struct mtmd_helper_init_opt mtmd_helper_init_opt;
 

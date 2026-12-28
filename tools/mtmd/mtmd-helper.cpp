@@ -20,6 +20,7 @@
 #include <cmath>
 #include <numeric>
 #include <cinttypes>
+#include <cstdint>
 #include <vector>
 
 //#define MTMD_AUDIO_DEBUG
@@ -417,10 +418,29 @@ static std::vector<float> resample_sinc(const std::vector<float> & pcm, int rate
     return out;
 }
 
+static const int32_t AUDIO_MAX_SECONDS_DEFAULT = 3600;
+
+static int32_t audio_max_seconds_or_default(int32_t audio_max_seconds) {
+    return audio_max_seconds > 0 ? audio_max_seconds : AUDIO_MAX_SECONDS_DEFAULT;
+}
+
+// reject a decoder length that cannot be stored or that exceeds the duration limit
+static bool audio_frame_count_ok(ma_uint64 frame_count, ma_uint32 sample_rate, int32_t max_seconds) {
+    if (sample_rate == 0 || max_seconds <= 0) {
+        return false;
+    }
+    if (frame_count > UINT32_MAX || frame_count > SIZE_MAX / sizeof(float)) {
+        return false;
+    }
+    const ma_uint64 max_frames = (ma_uint64) max_seconds * (ma_uint64) sample_rate;
+    return frame_count <= max_frames;
+}
+
 // returns true if the buffer is a valid audio file
-static bool decode_audio_from_buf(const unsigned char * buf_in, size_t len, int target_sampler_rate, std::vector<float> & pcmf32_mono, bool use_sinc = false) {
+static bool decode_audio_from_buf(const unsigned char * buf_in, size_t len, int target_sampler_rate, std::vector<float> & pcmf32_mono, bool use_sinc = false, int32_t audio_max_seconds = 0) {
     ma_result result;
     const int channels = 1;
+    const int32_t max_seconds = audio_max_seconds_or_default(audio_max_seconds);
     // 0: the source rate, resampled below
     ma_decoder_config decoder_config = ma_decoder_config_init(ma_format_f32, channels, use_sinc ? 0 : target_sampler_rate);
     ma_decoder decoder;
@@ -434,6 +454,12 @@ static bool decode_audio_from_buf(const unsigned char * buf_in, size_t len, int 
     ma_uint64 frames_read;
     result = ma_decoder_get_length_in_pcm_frames(&decoder, &frame_count);
     if (result != MA_SUCCESS) {
+        ma_decoder_uninit(&decoder);
+        return false;
+    }
+
+    if (!audio_frame_count_ok(frame_count, decoder.outputSampleRate, max_seconds)) {
+        LOG_ERR("%s: audio length %llu frames at %u Hz exceeds the limit of %d s\n", __func__, (unsigned long long) frame_count, decoder.outputSampleRate, max_seconds);
         ma_decoder_uninit(&decoder);
         return false;
     }
@@ -463,9 +489,12 @@ static bool decode_audio_from_buf(const unsigned char * buf_in, size_t len, int 
         }
         if (resample_sinc_kernel_size(source_rate, target_sampler_rate) > RESAMPLE_SINC_MAX_KERNEL) {
             LOG_WRN("%s: no sinc resampling from %d Hz, the kernel would be too large\n", __func__, source_rate);
-            return decode_audio_from_buf(buf_in, len, target_sampler_rate, pcmf32_mono, false);
+            return decode_audio_from_buf(buf_in, len, target_sampler_rate, pcmf32_mono, false, max_seconds);
         }
         pcmf32_mono = resample_sinc(pcmf32_mono, source_rate, target_sampler_rate);
+        if (pcmf32_mono.size() > UINT32_MAX) {
+            return false;
+        }
     }
     return true;
 }
@@ -573,7 +602,7 @@ static mtmd_helper_bitmap_wrapper mtmd_helper_bitmap_init_impl(const mtmd_contex
             LOG_ERR("This model does not support audio input\n");
             return {nullptr, nullptr};
         }
-        if (!audio_helpers::decode_audio_from_buf(buf, len, sample_rate, pcmf32, opt.audio_resample_sinc)) {
+        if (!audio_helpers::decode_audio_from_buf(buf, len, sample_rate, pcmf32, opt.audio_resample_sinc, opt.audio_max_seconds)) {
             LOG_ERR("Unable to read WAV audio file from buffer\n");
             return {nullptr, nullptr};
         }
@@ -1154,7 +1183,12 @@ mtmd_helper_init_opt mtmd_helper_init_opt_default() {
     return {
         /* video_params        */ mtmd_helper_video_init_params_default(),
         /* audio_resample_sinc */ false,
+        /* audio_max_seconds   */ 3600,
     };
+}
+
+bool mtmd_helper_decode_audio(const unsigned char * buf, size_t len, int32_t sample_rate, bool resample_sinc, int32_t audio_max_seconds, std::vector<float> & pcm) {
+    return audio_helpers::decode_audio_from_buf(buf, len, sample_rate, pcm, resample_sinc, audio_max_seconds);
 }
 
 mtmd_helper_video * mtmd_helper_video_init(
