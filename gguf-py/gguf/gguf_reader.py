@@ -349,6 +349,8 @@ class GGUFReader:
     def _build_tensors(self, start_offs: int, fields: list[ReaderField]) -> None:
         tensors = []
         tensor_names = set() # keep track of name to prevent duplicated tensors
+        expected_offset = 0
+        alignment = int(self.alignment)
         for field in fields:
             _name_len, name_data, _n_dims, dims, raw_dtype, offset_tensor = field.parts
             # check if there's any tensor having same name already in the list
@@ -364,7 +366,12 @@ class GGUFReader:
             np_dims = tuple(reversed(dims.tolist()))
             block_size, type_size = GGML_QUANT_SIZES[ggml_type]
             n_bytes = n_elems * type_size // block_size
-            data_offs = start_offs + int(offset_tensor[0])
+            tensor_offset = int(offset_tensor[0])
+            # match gguf_init_from_reader: tensors are packed in order and padded to alignment
+            if tensor_offset != expected_offset:
+                raise ValueError(f'Tensor {tensor_name} has offset {tensor_offset}, expected {expected_offset}')
+            expected_offset += (n_bytes + alignment - 1) // alignment * alignment
+            data_offs = start_offs + tensor_offset
             if data_offs + n_bytes > self.data.nbytes:
                 raise ValueError(f'Tensor {tensor_name} data exceeds file size {self.data.nbytes}')
             item_type: npt.DTypeLike
