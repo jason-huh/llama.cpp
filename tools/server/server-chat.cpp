@@ -418,180 +418,181 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
 
     // Convert messages
     if (!body.contains("messages")) {
-        throw std::runtime_error("'messages' is required");
+        throw std::invalid_argument("'messages' is required");
     }
     const json & messages = body.at("messages");
-    if (messages.is_array()) {
-        for (const auto & msg : messages) {
-            std::string role = json_value(msg, "role", std::string());
+    if (!messages.is_array()) {
+        throw std::invalid_argument("Expected 'messages' to be an array");
+    }
+    for (const auto & msg : messages) {
+        std::string role = json_value(msg, "role", std::string());
 
-            if (!msg.contains("content")) {
-                if (role == "assistant") {
-                    continue;
-                }
-                oai_messages.push_back(msg);
+        if (!msg.contains("content")) {
+            if (role == "assistant") {
                 continue;
             }
+            oai_messages.push_back(msg);
+            continue;
+        }
 
-            const json & content = msg.at("content");
+        const json & content = msg.at("content");
 
-            if (content.is_string()) {
-                oai_messages.push_back(msg);
-                continue;
-            }
+        if (content.is_string()) {
+            oai_messages.push_back(msg);
+            continue;
+        }
 
-            if (!content.is_array()) {
-                oai_messages.push_back(msg);
-                continue;
-            }
+        if (!content.is_array()) {
+            oai_messages.push_back(msg);
+            continue;
+        }
 
-            json tool_calls = json::array();
-            json converted_content = json::array();
-            json tool_results = json::array();
-            std::string reasoning_content;
-            bool has_tool_calls = false;
+        json tool_calls = json::array();
+        json converted_content = json::array();
+        json tool_results = json::array();
+        std::string reasoning_content;
+        bool has_tool_calls = false;
 
-            for (const auto & block : content) {
-                std::string type = json_value(block, "type", std::string());
+        for (const auto & block : content) {
+            std::string type = json_value(block, "type", std::string());
 
-                if (type == "text") {
-                    converted_content.push_back({{"type", "text"}, {"text", json_value(block, "text", std::string())}});
-                } else if (type == "thinking") {
-                    reasoning_content += json_value(block, "thinking", std::string());
-                } else if (type == "image") {
-                    json source = json_value(block, "source", json::object());
-                    std::string source_type = json_value(source, "type", std::string());
+            if (type == "text") {
+                converted_content.push_back({{"type", "text"}, {"text", json_value(block, "text", std::string())}});
+            } else if (type == "thinking") {
+                reasoning_content += json_value(block, "thinking", std::string());
+            } else if (type == "image") {
+                json source = json_value(block, "source", json::object());
+                std::string source_type = json_value(source, "type", std::string());
 
-                    if (source_type == "base64") {
-                        std::string media_type = json_value(source, "media_type", std::string("image/jpeg"));
-                        std::string data = json_value(source, "data", std::string());
-                        std::ostringstream ss;
-                        ss << "data:" << media_type << ";base64," << data;
+                if (source_type == "base64") {
+                    std::string media_type = json_value(source, "media_type", std::string("image/jpeg"));
+                    std::string data = json_value(source, "data", std::string());
+                    std::ostringstream ss;
+                    ss << "data:" << media_type << ";base64," << data;
 
-                        converted_content.push_back({
-                            {"type", "image_url"},
-                            {"image_url", {
-                                {"url", ss.str()}
-                            }}
-                        });
-                    } else if (source_type == "url") {
-                        std::string url = json_value(source, "url", std::string());
-                        converted_content.push_back({
-                            {"type", "image_url"},
-                            {"image_url", {
-                                {"url", url}
-                            }}
-                        });
-                    }
-                } else if (type == "tool_use") {
-                    tool_calls.push_back({
-                        {"id", json_value(block, "id", std::string())},
-                        {"type", "function"},
-                        {"function", {
-                            {"name", json_value(block, "name", std::string())},
-                            {"arguments", json_value(block, "input", json::object()).dump()}
+                    converted_content.push_back({
+                        {"type", "image_url"},
+                        {"image_url", {
+                            {"url", ss.str()}
                         }}
                     });
-                    has_tool_calls = true;
-                } else if (type == "tool_result") {
-                    std::string tool_use_id = json_value(block, "tool_use_id", std::string());
+                } else if (source_type == "url") {
+                    std::string url = json_value(source, "url", std::string());
+                    converted_content.push_back({
+                        {"type", "image_url"},
+                        {"image_url", {
+                            {"url", url}
+                        }}
+                    });
+                }
+            } else if (type == "tool_use") {
+                tool_calls.push_back({
+                    {"id", json_value(block, "id", std::string())},
+                    {"type", "function"},
+                    {"function", {
+                        {"name", json_value(block, "name", std::string())},
+                        {"arguments", json_value(block, "input", json::object()).dump()}
+                    }}
+                });
+                has_tool_calls = true;
+            } else if (type == "tool_result") {
+                std::string tool_use_id = json_value(block, "tool_use_id", std::string());
 
-                    auto result_content = json_value(block, "content", json());
-                    if (result_content.is_string()) {
-                        tool_results.push_back({
-                            {"role", "tool"},
-                            {"tool_call_id", tool_use_id},
-                            {"content", result_content.get<std::string>()}
-                        });
-                    } else if (result_content.is_array()) {
-                        // Single-pass: build both text and content_parts, decide format at the end
-                        std::string result_text;
-                        json content_parts = json::array();
-                        bool keep_parts = false; // images or tool references
+                auto result_content = json_value(block, "content", json());
+                if (result_content.is_string()) {
+                    tool_results.push_back({
+                        {"role", "tool"},
+                        {"tool_call_id", tool_use_id},
+                        {"content", result_content.get<std::string>()}
+                    });
+                } else if (result_content.is_array()) {
+                    // Single-pass: build both text and content_parts, decide format at the end
+                    std::string result_text;
+                    json content_parts = json::array();
+                    bool keep_parts = false; // images or tool references
 
-                        for (const auto & c : result_content) {
-                            std::string c_type = json_value(c, "type", std::string());
-                            if (c_type == "text") {
-                                std::string text = json_value(c, "text", std::string());
-                                result_text += text;
+                    for (const auto & c : result_content) {
+                        std::string c_type = json_value(c, "type", std::string());
+                        if (c_type == "text") {
+                            std::string text = json_value(c, "text", std::string());
+                            result_text += text;
+                            content_parts.push_back({
+                                {"type", "text"},
+                                {"text", text}
+                            });
+                        } else if (c_type == "image") {
+                            keep_parts = true;
+                            json source = json_value(c, "source", json::object());
+                            std::string source_type = json_value(source, "type", std::string());
+                            if (source_type == "base64") {
+                                std::string media_type = json_value(source, "media_type", std::string("image/jpeg"));
+                                std::string data = json_value(source, "data", std::string());
+                                std::string url = "data:" + media_type + ";base64," + data;
                                 content_parts.push_back({
-                                    {"type", "text"},
-                                    {"text", text}
+                                    {"type", "image_url"},
+                                    {"image_url", {{"url", url}}}
                                 });
-                            } else if (c_type == "image") {
-                                keep_parts = true;
-                                json source = json_value(c, "source", json::object());
-                                std::string source_type = json_value(source, "type", std::string());
-                                if (source_type == "base64") {
-                                    std::string media_type = json_value(source, "media_type", std::string("image/jpeg"));
-                                    std::string data = json_value(source, "data", std::string());
-                                    std::string url = "data:" + media_type + ";base64," + data;
-                                    content_parts.push_back({
-                                        {"type", "image_url"},
-                                        {"image_url", {{"url", url}}}
-                                    });
-                                } else if (source_type == "url") {
-                                    content_parts.push_back({
-                                        {"type", "image_url"},
-                                        {"image_url", {{"url", json_value(source, "url", std::string())}}}
-                                    });
-                                }
-                            } else if (c_type == "tool_reference") {
-                                // tool search result naming a deferred tool
-                                keep_parts = true;
+                            } else if (source_type == "url") {
                                 content_parts.push_back({
-                                    {"type", "tool_reference"},
-                                    {"name", json_value(c, "tool_name", std::string())}
+                                    {"type", "image_url"},
+                                    {"image_url", {{"url", json_value(source, "url", std::string())}}}
                                 });
                             }
+                        } else if (c_type == "tool_reference") {
+                            // tool search result naming a deferred tool
+                            keep_parts = true;
+                            content_parts.push_back({
+                                {"type", "tool_reference"},
+                                {"name", json_value(c, "tool_name", std::string())}
+                            });
                         }
+                    }
 
-                        if (!keep_parts) {
-                            // Text-only: collapse to a plain string for maximum compatibility
-                            tool_results.push_back({
-                                {"role", "tool"},
-                                {"tool_call_id", tool_use_id},
-                                {"content", result_text}
-                            });
-                        } else {
-                            // images or tool references: keep array content parts
-                            tool_results.push_back({
-                                {"role", "tool"},
-                                {"tool_call_id", tool_use_id},
-                                {"content", content_parts}
-                            });
-                        }
-                    } else {
+                    if (!keep_parts) {
+                        // Text-only: collapse to a plain string for maximum compatibility
                         tool_results.push_back({
                             {"role", "tool"},
                             {"tool_call_id", tool_use_id},
-                            {"content", ""}
+                            {"content", result_text}
+                        });
+                    } else {
+                        // images or tool references: keep array content parts
+                        tool_results.push_back({
+                            {"role", "tool"},
+                            {"tool_call_id", tool_use_id},
+                            {"content", content_parts}
                         });
                     }
+                } else {
+                    tool_results.push_back({
+                        {"role", "tool"},
+                        {"tool_call_id", tool_use_id},
+                        {"content", ""}
+                    });
                 }
             }
+        }
 
-            if (!converted_content.empty() || has_tool_calls || !reasoning_content.empty()) {
-                json new_msg = {{"role", role}};
-                if (converted_content.size() == 1 && json_value(converted_content[0], "type", std::string()) == "text") {
-                    new_msg["content"] = converted_content[0].at("text");
-                } else if (!converted_content.empty()) {
-                    new_msg["content"] = converted_content;
-                } else if (has_tool_calls || !reasoning_content.empty()) {
-                    new_msg["content"] = "";
-                }
-                if (!tool_calls.empty()) {
-                    new_msg["tool_calls"] = tool_calls;
-                }
-                if (!reasoning_content.empty()) {
-                    new_msg["reasoning_content"] = reasoning_content;
-                }
-                oai_messages.push_back(new_msg);
+        if (!converted_content.empty() || has_tool_calls || !reasoning_content.empty()) {
+            json new_msg = {{"role", role}};
+            if (converted_content.size() == 1 && json_value(converted_content[0], "type", std::string()) == "text") {
+                new_msg["content"] = converted_content[0].at("text");
+            } else if (!converted_content.empty()) {
+                new_msg["content"] = converted_content;
+            } else if (has_tool_calls || !reasoning_content.empty()) {
+                new_msg["content"] = "";
             }
+            if (!tool_calls.empty()) {
+                new_msg["tool_calls"] = tool_calls;
+            }
+            if (!reasoning_content.empty()) {
+                new_msg["reasoning_content"] = reasoning_content;
+            }
+            oai_messages.push_back(new_msg);
+        }
 
-            for (const auto & tool_msg : tool_results) {
-                oai_messages.push_back(tool_msg);
-            }
+        for (const auto & tool_msg : tool_results) {
+            oai_messages.push_back(tool_msg);
         }
     }
 

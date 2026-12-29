@@ -1718,6 +1718,26 @@ static void test_anthropic_text_content(testing & t) {
         t.assert_equal("system block", expected.dump(), server_chat_convert_anthropic_to_oai(body).dump());
     });
 
+    t.test("messages_validation", [&](testing & t) {
+        const auto reject = [&](const char * name, const json & body, const std::string & expected) {
+            std::string error;
+            try {
+                server_chat_convert_anthropic_to_oai(body);
+            } catch (const std::invalid_argument & e) {
+                error = e.what();
+            }
+            t.assert_true(std::string(name) + ": " + error, error.find(expected) != std::string::npos);
+        };
+
+        reject("missing", json{{"system", "Reply briefly."}}, "'messages' is required");
+        reject("string",  json{{"messages", "Hello"}}, "Expected 'messages' to be an array");
+        reject("null",    json{{"messages", nullptr}}, "Expected 'messages' to be an array");
+        reject("object",  json{{"messages", json{{"role", "user"}, {"content", "Hi"}}}}, "Expected 'messages' to be an array");
+
+        const json empty = server_chat_convert_anthropic_to_oai(json{{"messages", json::array()}});
+        t.assert_true("empty array", empty.at("messages").is_array() && empty.at("messages").empty());
+    });
+
     t.test("multipart_text", [&](testing & t) {
         const json expected = json::array({
             {{"type", "text"}, {"text", "First"}},
