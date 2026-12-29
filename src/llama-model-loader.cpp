@@ -807,6 +807,14 @@ llama_model_loader::llama_model_loader(
         llm_kv = LLM_KV(llm_arch_from_string(arch_name));
     }
 
+    // Array keys are read without consulting kv_overrides, so a scalar override would be ignored.
+    for (const auto & it : kv_overrides) {
+        const int kid = gguf_find_key(metadata, it.first.c_str());
+        if (kid >= 0 && gguf_get_kv_type(metadata, kid) == GGUF_TYPE_ARRAY) {
+            throw std::runtime_error(format("cannot override array metadata key '%s'", it.first.c_str()));
+        }
+    }
+
     n_kv      = gguf_get_n_kv(metadata);
     n_tensors = weights_map.size();
 
