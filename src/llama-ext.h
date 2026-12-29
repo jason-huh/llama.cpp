@@ -12,6 +12,19 @@
 #include <string>
 #include <vector>
 
+// Same as llama_tokenize(), with control over USER_DEFINED tokens.
+// If parse_user_defined is false, non-whitespace USER_DEFINED tokens are treated as plaintext.
+// Whitespace-only USER_DEFINED tokens are still matched.
+LLAMA_API int32_t llama_tokenize_ex(
+        const struct llama_vocab * vocab,
+                      const char * text,
+                         int32_t   text_len,
+                     llama_token * tokens,
+                         int32_t   n_tokens_max,
+                            bool   add_special,
+                            bool   parse_special,
+                            bool   parse_user_defined);
+
 //
 // llama architecture queries
 //
