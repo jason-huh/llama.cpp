@@ -271,6 +271,90 @@ int main() {
         }
     }
 
+    // prepare() only looks for slots, it must restore SWA cells that apply_ubatch purged
+    // ref: https://github.com/ggml-org/llama.cpp/issues/36199
+    {
+        std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_LLAMA, llama_model_default_params()));
+        init_model(*model, 1);
+
+        llama_kv_cache kv(*model, false, model->hparams, GGML_TYPE_F16, GGML_TYPE_F16,
+                false, false, true, 8, 2, 4, LLAMA_SWA_TYPE_STANDARD, nullptr, nullptr, nullptr, nullptr);
+
+        auto add = [&](llama_seq_id seq_id, llama_pos p0, uint32_t n) {
+            std::vector<llama_token>    token(n, 1);
+            std::vector<llama_pos>      pos(n);
+            std::vector<int32_t>        n_seq_id(n, 1);
+            std::vector<llama_seq_id *> seq_ids(n, &seq_id);
+            std::iota(pos.begin(), pos.end(), p0);
+
+            llama_ubatch ubatch = {};
+            ubatch.b_equal_seqs = 1;
+            ubatch.n_tokens     = n;
+            ubatch.n_seq_tokens = n;
+            ubatch.n_seqs       = 1;
+            ubatch.n_seqs_unq   = 1;
+            ubatch.n_pos        = 1;
+            ubatch.token        = token.data();
+            ubatch.pos          = pos.data();
+            ubatch.n_seq_id     = n_seq_id.data();
+            ubatch.seq_id       = seq_ids.data();
+            ubatch.seq_id_unq   = &seq_id;
+
+            const auto sinfo = kv.find_slot(ubatch, false);
+            GGML_ASSERT(!sinfo.empty());
+            kv.apply_ubatch(sinfo, ubatch);
+        };
+
+        auto make_ubatch = [](llama_seq_id * seq_id, llama_pos p0, uint32_t n,
+                std::vector<llama_token> & token, std::vector<llama_pos> & pos,
+                std::vector<int32_t> & n_seq_id, std::vector<llama_seq_id *> & seq_ids) {
+            token.assign(n, 1);
+            pos.resize(n);
+            n_seq_id.assign(n, 1);
+            seq_ids.assign(n, seq_id);
+            std::iota(pos.begin(), pos.end(), p0);
+
+            llama_ubatch ubatch = {};
+            ubatch.b_equal_seqs = 1;
+            ubatch.n_tokens     = n;
+            ubatch.n_seq_tokens = n;
+            ubatch.n_seqs       = 1;
+            ubatch.n_seqs_unq   = 1;
+            ubatch.n_pos        = 1;
+            ubatch.token        = token.data();
+            ubatch.pos          = pos.data();
+            ubatch.n_seq_id     = n_seq_id.data();
+            ubatch.seq_id       = seq_ids.data();
+            ubatch.seq_id_unq   = seq_id;
+            return ubatch;
+        };
+
+        // leave a hole so pos 7 sits in a lower cell than pos 4-6
+        add(0, 0, 4);
+        add(1, 0, 1);
+        add(0, 4, 3);
+        GGML_ASSERT(kv.seq_rm(1, -1, -1));
+        add(0, 7, 1);
+
+        GGML_ASSERT(kv.seq_pos_min(0) == 0 && kv.seq_pos_max(0) == 7);
+
+        std::vector<llama_token>    token0, token1;
+        std::vector<llama_pos>      pos0, pos1;
+        std::vector<int32_t>        n_seq_id0, n_seq_id1;
+        std::vector<llama_seq_id *> seq_ids0, seq_ids1;
+        llama_seq_id seq0 = 0;
+        const llama_ubatch u0 = make_ubatch(&seq0,  8, 4, token0, pos0, n_seq_id0, seq_ids0);
+        const llama_ubatch u1 = make_ubatch(&seq0, 12, 2, token1, pos1, n_seq_id1, seq_ids1);
+
+        const auto sinfos = kv.prepare({ u0, u1 });
+        GGML_ASSERT(sinfos.size() == 2);
+        GGML_ASSERT(kv.seq_pos_min(0) == 0 && kv.seq_pos_max(0) == 7);
+
+        // positions 5 and 6 must still be present after the dry run
+        GGML_ASSERT(kv.seq_rm(0, -1, 5));
+        GGML_ASSERT(kv.seq_pos_min(0) == 5 && kv.seq_pos_max(0) == 7);
+    }
+
     llama_backend_free();
     return 0;
 }
